@@ -1,2 +1,2 @@
-export * from './json.serializer';
-export * from './avro.serializer';
+export * from "./json.serializer";
+export * from "./avro.serializer";

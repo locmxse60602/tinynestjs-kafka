@@ -1,3 +1,11 @@
+import {
+  ConsumerConfig,
+  ConsumerRunConfig,
+  KafkaConfig,
+  ProducerConfig,
+} from "kafkajs";
+import { KafkaRetryOptions } from "./metadata";
+
 /**
  * Options for the Kafka module
  * @param brokers - The brokers for the Kafka module
@@ -25,28 +33,24 @@
 export interface KafkaModuleOptions {
   brokers: string[];
   clientId?: string;
-  ssl?: boolean;
-  sasl?: {
-      mechanism: 'plain' | 'scram-sha-256' | 'scram-sha-512';
-      username: string;
-      password: string;
-    };
-    connectionTimeout?: number;
-    requestTimeout?: number;
-    retry?: {
-      initialRetryTime?: number;
-      retries?: number;
-    };
-    consumer?: {
-      groupId?: string;
-      sessionTimeout?: number;
-      heartbeatInterval?: number;
-      maxBytesPerPartition?: number;
-    };
-    producer?: {
-      idempotent?: boolean;
-      transactionTimeout?: number;
-      maxInFlightRequests?: number;
-      allowAutoTopicCreation?: boolean;
-    };
-  }
+  ssl?: KafkaConfig["ssl"];
+  sasl?: KafkaConfig["sasl"];
+  connectionTimeout?: number;
+  requestTimeout?: number;
+  retry?: KafkaConfig["retry"];
+  consumer?: Partial<ConsumerConfig> & {
+    groupId?: string;
+    run?: Omit<ConsumerRunConfig, "eachMessage" | "eachBatch">;
+    retry?: boolean | KafkaRetryOptions;
+    retryCount?: number;
+    retryDelay?: number;
+    dlqTopic?: string;
+  };
+  producer?: Partial<ProducerConfig> & {
+    allowAutoTopicCreation?: boolean;
+    connectRetry?: KafkaRetryOptions;
+  };
+  transaction?: Partial<ProducerConfig> & {
+    transactionalId?: string;
+  };
+}

@@ -110,13 +110,17 @@ export class AppService {
 
 ### Subscribing to Topics with Decorators
 
+Use `SubscribeTo` for decorated handlers. The older misspelled `SubcribeTo`
+export remains available as a compatibility alias, but new code should use
+`SubscribeTo`.
+
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class KafkaConsumer {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'my-topic',
     // Optional: override default group ID
     groupId: 'custom-group-id',
@@ -157,7 +161,15 @@ export class AppModule {}
 
 ### Working with Multiple Consumers
 
-TinyNestJS Kafka allows you to set up multiple consumer instances that can process messages from different topics, or even from the same topic with different consumer groups.
+TinyNestJS Kafka allows one Nest application to host many decorated consumers.
+Handlers with the same compatible `groupId` and consumer options share a KafkaJS
+consumer instance and subscribe to each registered topic. Handlers with different
+groups or incompatible options get separate KafkaJS consumers.
+
+This means one app can safely register separate domain consumers such as users,
+orders, billing, and notifications without manually creating or disconnecting
+Kafka clients. If multiple handlers are registered for the same topic and group,
+each handler is invoked for that message.
 
 #### Multiple Handlers in a Single Class
 
@@ -165,11 +177,11 @@ You can define multiple handlers within a single consumer class:
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class MultiTopicConsumer {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'user-events',
     groupId: 'user-service-group'
   })
@@ -180,7 +192,7 @@ export class MultiTopicConsumer {
     // Handle user events
   }
 
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'order-events',
     groupId: 'order-service-group'
   })
@@ -200,11 +212,11 @@ You can also create separate consumer classes for different business domains:
 ```typescript
 // user-consumer.service.ts
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class UserConsumerService {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'user-events',
     groupId: 'user-service-group'
   })
@@ -218,11 +230,11 @@ export class UserConsumerService {
 
 // order-consumer.service.ts
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class OrderConsumerService {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'order-events',
     groupId: 'order-service-group'
   })
@@ -253,13 +265,16 @@ When you have multiple instances of your application running (horizontal scaling
 // In a horizontally scaled application, each instance will get a subset of partitions
 @Injectable()
 export class ScalableConsumer {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'high-volume-events',
     groupId: 'processing-service-group',
     // Additional options for tuning consumer behavior
     options: {
       sessionTimeout: 30000,
       heartbeatInterval: 3000,
+      run: {
+        partitionsConsumedConcurrently: 3,
+      },
     }
   })
   async processEvent(payload: any) {
@@ -276,11 +291,11 @@ If you need to listen to specific partitions:
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class PartitionedConsumer {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'partitioned-events',
     groupId: 'partition-specific-group',
     options: {
@@ -309,11 +324,11 @@ You can also handle different message types from the same topic:
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo } from '@tinynestjs/kafka';
+import { SubscribeTo } from '@tinynestjs/kafka';
 
 @Injectable()
 export class EventTypeConsumer {
-  @SubcribeTo({
+  @SubscribeTo({
     topic: 'all-events',
     groupId: 'event-processor-group'
   })
@@ -389,13 +404,13 @@ On the responder side:
 
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo, KafkaService } from '@tinynestjs/kafka';
+import { SubscribeTo, KafkaService } from '@tinynestjs/kafka';
 
 @Injectable()
 export class ReplyService {
   constructor(private readonly kafkaService: KafkaService) {}
 
-  @SubcribeTo({ topic: 'request-topic' })
+  @SubscribeTo({ topic: 'request-topic' })
   async handleRequest(payload: any) {
     const { message } = payload;
     const messageValue = JSON.parse(message.value.toString());
@@ -1016,14 +1031,23 @@ Select the appropriate isolation level based on your consistency requirements.
 
 ## Error Handling
 
+Consumer handlers can retry failed processing and publish exhausted failures to
+a dead-letter topic. Retry and DLQ settings can be configured globally under
+`consumer` or per handler through `@HandleKafkaError`.
+
 ```typescript
 import { Injectable } from '@nestjs/common';
-import { SubcribeTo, HandleKafkaError } from '@tinynestjs/kafka';
+import { SubscribeTo, HandleKafkaError } from '@tinynestjs/kafka';
 
 @Injectable()
 export class RobustConsumer {
-  @SubcribeTo({ topic: 'important-topic' })
-  @HandleKafkaError()
+  @SubscribeTo({ topic: 'important-topic' })
+  @HandleKafkaError({
+    retry: true,
+    retryCount: 3,
+    retryDelay: 250,
+    dlqTopic: 'important-topic.dlq',
+  })
   async processMessage(payload: any) {
     const { message } = payload;
     const value = message.value.toString();
@@ -1033,6 +1057,11 @@ export class RobustConsumer {
   }
 }
 ```
+
+DLQ messages include the original topic, partition, offset, handler name,
+serialized message value, and error message. Headers also include original topic,
+partition, offset, and handler metadata so downstream processors can inspect or
+replay failures.
 
 ## Configuration Options
 
@@ -1057,11 +1086,19 @@ The KafkaModule accepts the following configuration options:
 | `consumer.sessionTimeout` | Consumer session timeout |
 | `consumer.heartbeatInterval` | Consumer heartbeat interval |
 | `consumer.maxBytesPerPartition` | Maximum bytes per partition |
+| `consumer.run.partitionsConsumedConcurrently` | Number of partitions processed concurrently by each consumer |
+| `consumer.retry` | Enable handler retry globally, or provide retry options |
+| `consumer.retryCount` | Number of handler retries when `consumer.retry` is true |
+| `consumer.retryDelay` | Delay between handler retries in milliseconds |
+| `consumer.dlqTopic` | Global dead-letter topic for exhausted handler failures |
 | `producer` | Producer configuration |
 | `producer.idempotent` | Whether to use idempotent producer |
 | `producer.transactionTimeout` | Transaction timeout |
 | `producer.maxInFlightRequests` | Maximum in-flight requests |
 | `producer.allowAutoTopicCreation` | Whether to allow auto topic creation |
+| `producer.connectRetry` | Producer connection retry options |
+| `transaction` | Transactional producer configuration |
+| `transaction.transactionalId` | Transactional producer ID |
 
 ## Contributing
 

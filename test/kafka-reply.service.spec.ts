@@ -76,6 +76,10 @@ describe("KafkaReplyService", () => {
               replyTo: replyTopic,
             },
           }),
+          headers: {
+            correlationId: "mock-correlation-id",
+            replyTo: replyTopic,
+          },
         },
       ]);
 
@@ -96,8 +100,7 @@ describe("KafkaReplyService", () => {
       const result = await requestPromise;
       expect(result).toEqual(responseData);
 
-      // REMOVED: Don't check if the correlation ID is removed from the map
-      // The implementation might be keeping it in the map
+      expect(correlationMap.has("mock-correlation-id")).toBe(false);
     });
 
     it("should reject with timeout error if no response is received", async () => {
@@ -154,7 +157,7 @@ describe("KafkaReplyService", () => {
 
       // Instead of spying on clearTimeout, create a mock timeout ID
       const mockTimeoutId = 12345;
-      
+
       // Create a function to get the actual timeoutId being used
       let capturedTimeoutId: any;
       const originalSetTimeout = global.setTimeout;
@@ -187,5 +190,77 @@ describe("KafkaReplyService", () => {
       global.setTimeout = originalSetTimeout;
       global.clearTimeout = originalClearTimeout;
     });
+
+    it("should reject and clean up if sending the request fails", async () => {
+      const sendError = new Error("send failed");
+      (mockKafkaService.send as jest.Mock).mockRejectedValueOnce(sendError);
+
+      await expect(
+        service.request("request-topic", { key: "value" }, "reply-topic")
+      ).rejects.toThrow(sendError);
+
+      const correlationMap = (service as any).correlationMap;
+      expect(correlationMap.has("mock-correlation-id")).toBe(false);
+    });
+
+    it("should resolve replies from payload headers", async () => {
+      const requestPromise = service.request(
+        "request-topic",
+        { key: "value" },
+        "reply-topic"
+      );
+
+      const handled = service.handleReplyPayload({
+        topic: "reply-topic",
+        partition: 0,
+        message: {
+          headers: {
+            correlationId: Buffer.from("mock-correlation-id"),
+          },
+          value: Buffer.from("reply-value"),
+        },
+      } as any);
+
+      await expect(requestPromise).resolves.toBe("reply-value");
+      expect(handled).toBe(true);
+    });
+
+    it("should resolve replies from string correlation headers", async () => {
+      const requestPromise = service.request(
+        "request-topic",
+        { key: "value" },
+        "reply-topic"
+      );
+
+      const handled = service.handleReplyPayload({
+        topic: "reply-topic",
+        partition: 0,
+        message: {
+          headers: {
+            correlationId: "mock-correlation-id",
+          },
+          value: Buffer.from("reply-value"),
+        },
+      } as any);
+
+      await expect(requestPromise).resolves.toBe("reply-value");
+      expect(handled).toBe(true);
+    });
+
+    it("should return false for unknown replies", () => {
+      expect(service.handleReply("missing-correlation-id", "value")).toBe(
+        false
+      );
+      expect(
+        service.handleReplyPayload({
+          topic: "reply-topic",
+          partition: 0,
+          message: {
+            headers: {},
+            value: Buffer.from("reply-value"),
+          },
+        } as any)
+      ).toBe(false);
+    });
   });
-}); 
+});

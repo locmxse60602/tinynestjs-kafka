@@ -1,5 +1,8 @@
 import { Injectable } from "@nestjs/common";
-import { KafkaDeserializer, KafkaSerializer } from "../interfaces/serializer.interface";
+import {
+  KafkaDeserializer,
+  KafkaSerializer,
+} from "../interfaces/serializer.interface";
 
 /**
  * Json serializer for Kafka messages

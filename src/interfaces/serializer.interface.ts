@@ -1,4 +1,3 @@
-
 /**
  * Serializer for Kafka messages
  * @param T - The type of the message

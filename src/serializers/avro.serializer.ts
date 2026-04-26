@@ -1,6 +1,9 @@
 import { Injectable } from "@nestjs/common";
-import { KafkaDeserializer, KafkaSerializer } from "../interfaces/serializer.interface";
-import { SchemaRegistry } from '@kafkajs/confluent-schema-registry';
+import {
+  KafkaDeserializer,
+  KafkaSerializer,
+} from "../interfaces/serializer.interface";
+import { SchemaRegistry } from "@kafkajs/confluent-schema-registry";
 
 /**
  * Avro serializer for Kafka messages using Schema Registry
@@ -27,9 +30,7 @@ export class AvroKafkaSerializer implements KafkaSerializer {
  */
 @Injectable()
 export class AvroKafkaDeserializer implements KafkaDeserializer {
-  constructor(
-    private readonly schemaRegistry: SchemaRegistry
-  ) {}
+  constructor(private readonly schemaRegistry: SchemaRegistry) {}
 
   /**
    * Deserialize a buffer to a value using Avro schema from registry

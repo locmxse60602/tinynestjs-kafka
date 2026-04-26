@@ -1,7 +1,8 @@
 import { Test, TestingModule } from "@nestjs/testing";
+import { Logger } from "@nestjs/common";
 import { KafkaService } from "../src/kafka.service";
 import { KafkaModuleOptions } from "../src/interfaces/kafka-options.interface";
-import { Inject } from "@nestjs/common";
+import { KAFKA_MODULE_OPTIONS } from "../src/constants";
 
 // Mock kafkajs module
 jest.mock("kafkajs", () => {
@@ -20,16 +21,10 @@ jest.mock("kafkajs", () => {
   };
 });
 
-// Create a test version of KafkaService that explicitly injects the options using the token
-class TestKafkaService extends KafkaService {
-  constructor(@Inject('TINYNESTJS_KAFKA_MODULE_OPTIONS') options: KafkaModuleOptions) {
-    super(options);
-  }
-}
-
 describe("KafkaService", () => {
   let service: KafkaService;
   let mockOptions: KafkaModuleOptions;
+  let loggerWarnSpy: jest.SpyInstance;
 
   beforeEach(async () => {
     mockOptions = {
@@ -42,19 +37,18 @@ describe("KafkaService", () => {
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
-        // Use the test version of KafkaService that explicitly uses the token
+        KafkaService,
         {
-          provide: KafkaService,
-          useClass: TestKafkaService,
-        },
-        {
-          provide: "TINYNESTJS_KAFKA_MODULE_OPTIONS",
+          provide: KAFKA_MODULE_OPTIONS,
           useValue: mockOptions,
         },
       ],
     }).compile();
 
     service = module.get<KafkaService>(KafkaService);
+    loggerWarnSpy = jest
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => {});
 
     // Force the isConnected property to be true for testing
     Object.defineProperty(service, "isConnected", {
@@ -65,10 +59,85 @@ describe("KafkaService", () => {
 
   afterEach(() => {
     jest.clearAllMocks();
+    loggerWarnSpy.mockRestore();
+    jest.useRealTimers();
   });
 
   it("should be defined", () => {
     expect(service).toBeDefined();
+  });
+
+  describe("lifecycle", () => {
+    it("should connect on module init", async () => {
+      const producer = service.getProducer();
+      Object.defineProperty(service, "isConnected", {
+        value: false,
+        writable: true,
+      });
+
+      await service.onModuleInit();
+
+      expect(producer.connect).toHaveBeenCalled();
+    });
+
+    it("should not reconnect when already connected", async () => {
+      const producer = service.getProducer();
+      (producer.connect as jest.Mock).mockClear();
+
+      await service.connect();
+
+      expect(producer.connect).not.toHaveBeenCalled();
+    });
+
+    it("should throw a KafkaConnectionError when producer connection retries are exhausted", async () => {
+      const producer = service.getProducer();
+      const connectionError = new Error("connection failed");
+      Object.defineProperty(service, "isConnected", {
+        value: false,
+        writable: true,
+      });
+      (service as any).options = {
+        ...mockOptions,
+        producer: {
+          ...mockOptions.producer,
+          connectRetry: { retries: 0 },
+        },
+      };
+      (producer.connect as jest.Mock).mockRejectedValueOnce(connectionError);
+
+      await expect(service.connect()).rejects.toThrow(
+        "Unable to connect Kafka producer after 1 attempts"
+      );
+    });
+
+    it("should warn, wait, and retry when the first producer connection fails", async () => {
+      jest.useFakeTimers();
+      const producer = service.getProducer();
+      Object.defineProperty(service, "isConnected", {
+        value: false,
+        writable: true,
+      });
+      (service as any).options = {
+        ...mockOptions,
+        producer: {
+          ...mockOptions.producer,
+          connectRetry: { retries: 1, delay: 10, factor: 1 },
+        },
+      };
+      (producer.connect as jest.Mock)
+        .mockRejectedValueOnce(new Error("temporary connection failure"))
+        .mockResolvedValueOnce(undefined);
+
+      const connectPromise = service.connect();
+      await Promise.resolve();
+      jest.advanceTimersByTime(10);
+      await connectPromise;
+
+      expect(producer.connect).toHaveBeenCalledTimes(2);
+      expect(loggerWarnSpy).toHaveBeenCalledWith(
+        "Kafka producer connection failed. Retrying in 10ms (1/2)"
+      );
+    });
   });
 
   describe("send", () => {
@@ -86,7 +155,7 @@ describe("KafkaService", () => {
       });
     });
 
-    it("should throw an error if producer is not connected", async () => {
+    it("should connect before sending if producer is not connected", async () => {
       // Set isConnected to false
       Object.defineProperty(service, "isConnected", {
         value: false,
@@ -95,10 +164,12 @@ describe("KafkaService", () => {
 
       const topic = "test-topic";
       const messages = [{ value: "test-message" }];
+      const producer = service.getProducer();
 
-      await expect(service.send(topic, messages)).rejects.toThrow(
-        "Producer is not connected to Kafka"
-      );
+      await service.send(topic, messages);
+
+      expect(producer.connect).toHaveBeenCalled();
+      expect(producer.send).toHaveBeenCalledWith({ topic, messages });
     });
   });
 
@@ -123,6 +194,12 @@ describe("KafkaService", () => {
     });
   });
 
+  describe("getKafka", () => {
+    it("should return the Kafka client instance", () => {
+      expect(service.getKafka()).toBeDefined();
+    });
+  });
+
   describe("onModuleDestroy", () => {
     it("should disconnect the producer when module is destroyed", async () => {
       const producer = service.getProducer();
@@ -130,6 +207,18 @@ describe("KafkaService", () => {
       await service.onModuleDestroy();
 
       expect(producer.disconnect).toHaveBeenCalled();
+    });
+
+    it("should skip disconnect when producer is not connected", async () => {
+      const producer = service.getProducer();
+      Object.defineProperty(service, "isConnected", {
+        value: false,
+        writable: true,
+      });
+
+      await service.onModuleDestroy();
+
+      expect(producer.disconnect).not.toHaveBeenCalled();
     });
   });
 });

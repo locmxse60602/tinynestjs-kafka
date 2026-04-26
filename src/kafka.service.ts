@@ -1,38 +1,102 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
-import { Kafka, Producer, ProducerConfig } from 'kafkajs';
-import { KafkaModuleOptions } from './interfaces/kafka-options.interface';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from "@nestjs/common";
+import { Kafka, Message, Producer, ProducerConfig } from "kafkajs";
+import { KAFKA_MODULE_OPTIONS } from "./constants";
+import { KafkaConnectionError } from "./errors";
+import { KafkaModuleOptions } from "./interfaces/kafka-options.interface";
 
 /**
  * Kafka service
  * @param options - The options for the Kafka service
  */
 @Injectable()
-export class KafkaService implements OnModuleDestroy {
+export class KafkaService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(KafkaService.name);
   private kafka: Kafka;
   private producer: Producer;
   private isConnected = false;
+  private connectPromise?: Promise<void>;
 
-  constructor(private readonly options: KafkaModuleOptions) {
+  constructor(
+    @Inject(KAFKA_MODULE_OPTIONS)
+    private readonly options: KafkaModuleOptions
+  ) {
     this.kafka = new Kafka({
-      clientId: options.clientId || 'tinynestjs-kafka-client',
+      clientId: options.clientId || "tinynestjs-kafka-client",
       brokers: options.brokers,
+      ssl: options.ssl,
+      sasl: options.sasl,
+      connectionTimeout: options.connectionTimeout,
+      requestTimeout: options.requestTimeout,
+      retry: options.retry,
     });
     this.producer = this.kafka.producer({
       allowAutoTopicCreation: options.producer?.allowAutoTopicCreation ?? true,
+      idempotent: options.producer?.idempotent,
+      maxInFlightRequests: options.producer?.maxInFlightRequests,
+      transactionTimeout: options.producer?.transactionTimeout,
     });
-    this.connect();
+  }
+
+  async onModuleInit() {
+    await this.connect();
   }
 
   /**
    * Connect to Kafka
    */
-  private async connect() {
-    try {
-      await this.producer.connect();
-      this.isConnected = true;
-    } catch (err) {
-      setTimeout(() => this.connect(), 5000);
+  async connect() {
+    if (this.isConnected) {
+      return;
     }
+
+    if (!this.connectPromise) {
+      this.connectPromise = this.connectWithRetry().finally(() => {
+        this.connectPromise = undefined;
+      });
+    }
+
+    await this.connectPromise;
+  }
+
+  private async connectWithRetry() {
+    const retryOptions = this.options.producer?.connectRetry;
+    const maxAttempts =
+      (retryOptions?.retries ?? this.options.retry?.retries ?? 5) + 1;
+    const initialDelay =
+      retryOptions?.delay ?? this.options.retry?.initialRetryTime ?? 300;
+    const factor = retryOptions?.factor ?? 2;
+
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        await this.producer.connect();
+        this.isConnected = true;
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt >= maxAttempts) {
+          break;
+        }
+
+        const delay = initialDelay * Math.pow(factor, attempt - 1);
+        this.logger.warn(
+          `Kafka producer connection failed. Retrying in ${delay}ms (${attempt}/${maxAttempts})`
+        );
+        await this.delay(delay);
+      }
+    }
+
+    throw new KafkaConnectionError(
+      `Unable to connect Kafka producer after ${maxAttempts} attempts`,
+      lastError
+    );
   }
 
   /**
@@ -41,9 +105,9 @@ export class KafkaService implements OnModuleDestroy {
    * @param messages - The messages to send
    * @returns The result of the send
    */
-  async send(topic: string, messages: Array<{ value: string; key?: string }>) {
+  async send(topic: string, messages: Message[]) {
     if (!this.isConnected) {
-      throw new Error('Producer is not connected to Kafka');
+      await this.connect();
     }
     return this.producer.send({ topic, messages });
   }
@@ -65,10 +129,23 @@ export class KafkaService implements OnModuleDestroy {
     return this.producer;
   }
 
+  getKafka(): Kafka {
+    return this.kafka;
+  }
+
   /**
    * On module destroy
    */
   async onModuleDestroy() {
+    if (!this.isConnected) {
+      return;
+    }
+
     await this.producer.disconnect();
+    this.isConnected = false;
+  }
+
+  private delay(milliseconds: number) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
   }
 }
